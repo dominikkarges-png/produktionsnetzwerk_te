@@ -527,7 +527,7 @@ function pageKpi(){
   const val=(u,k,m=per)=>{const r=R.find(x=>x[0]===u&&x[2]===k&&x[7]===m);return r?r[8]:null;};
   const meets=(op,z,v)=>op==="<"?v<z:op==="<="?v<=z:op===">"?v>z:op===">="?v>=z:v===z;
   const better=(op,a,b)=>op&&op[0]==="<"?a<b:a>b;
-  function status(k,v){ if(v==null||k.z==null) return null; if(meets(k.op,k.z,v)) return "ok";
+  function status(k,v){ if(v==null||k.z==null||!k.op) return null; if(meets(k.op,k.z,v)) return "ok";
     const tol=Math.abs(k.z)*TOL; return Math.abs(v-k.z)<=tol?"knapp":"verfehlt"; }
   const SC={ok:C.mid,knapp:C.amber,verfehlt:C.red};
   const SL={ok:"im Ziel",knapp:"knapp verfehlt",verfehlt:"verfehlt"};

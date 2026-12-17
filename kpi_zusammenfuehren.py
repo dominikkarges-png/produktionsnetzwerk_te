@@ -82,15 +82,41 @@ def monat_aus(spalte):
     return None
 
 
+def zahl(x):
+    """Robuste Zahlenerkennung: 72%, 1.234,5 (deutsch), 1,234.5 (englisch), 5.000.000, n/a"""
+    if x is None or (isinstance(x, float) and pd.isna(x)):
+        return None
+    if isinstance(x, (int, float)):
+        return float(x)
+    t = str(x).strip().replace("%", "").replace("€", "").replace("\u00a0", "").replace(" ", "")
+    if not t or t.lower() in ("n/a", "na", "-", "nan", "none"):
+        return None
+    if re.fullmatch(r"-?\d{1,3}(\.\d{3})+(,\d+)?", t):      # 5.000.000 oder 1.234,5
+        t = t.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d+)?", t):    # 1,234.5
+        t = t.replace(",", "")
+    else:
+        t = t.replace(",", ".")
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def text(x):
+    return "" if x is None or (isinstance(x, float) and pd.isna(x)) or str(x).strip().lower() == "nan" else str(x).strip()
+
+
 def ziel_zerlegen(t):
     """'< 3' -> ('<', 3.0); '> 95 %' -> ('>', 95.0); '≤ 2,5' -> ('<=', 2.5); '0' -> ('<=', 0)"""
-    if pd.isna(t):
+    s = text(t).replace("≤", "<=").replace("≥", ">=").replace("=<", "<=").replace("=>", ">=")
+    m = re.match(r"^(<=|>=|<|>|=)?\s*(.+)$", s)
+    if not s or not m:
         return None, None
-    s = str(t).strip().replace("≤", "<=").replace("≥", ">=").replace(",", ".")
-    m = re.match(r"^(<=|>=|<|>|=)?\s*(-?\d+(?:\.\d+)?)", s)
-    if not m:
+    z = zahl(m.group(2))
+    if z is None:
         return None, None
-    return (m.group(1) or "<="), float(m.group(2))
+    return (m.group(1) or None), z   # ohne Vergleichszeichen keine Ampel, da Richtung unbekannt
 
 
 def lese_datei(pfad, name=None):
@@ -114,19 +140,21 @@ def _zeilen(df, sid):
     df = df.rename(columns=lambda c: c if isinstance(c, pd.Timestamp) else str(c).strip())
     spalte = {c.lower(): c for c in df.columns if isinstance(c, str)}
     monate = [(c, monat_aus(c)) for c in df.columns if monat_aus(c)]
+    letzte_kat = ""
     for _, r in df.iterrows():
-        kpi = r.get(spalte.get("kpi", "KPI"))
-        if pd.isna(kpi):
+        kpi = text(r.get(spalte.get("kpi", "KPI")))
+        if not kpi:
             continue
         op, zw = ziel_zerlegen(r.get(spalte.get("target", "Target")))
         s = sid or standort_aus(str(r.get(spalte.get("standort", "Standort"), "")))
+        kat = text(r.get(spalte.get("category", "Category"))) or letzte_kat
+        letzte_kat = kat   # verbundene oder leere Kategoriezellen erben die Kategorie darüber
         for c, mo in monate:
-            v = pd.to_numeric(str(r[c]).replace(",", ".") if isinstance(r[c], str) else r[c], errors="coerce")
-            if pd.isna(v):
+            v = zahl(r[c])
+            if v is None:
                 continue
-            yield [s, str(r.get(spalte.get("category", "Category"), "")).strip(), str(kpi).strip(),
-                   str(r.get(spalte.get("unit", "Unit"), "")).strip(), str(r.get(spalte.get("target", "Target"), "")).strip(),
-                   op, zw, mo, float(v)]
+            yield [s, kat or "Sonstige", kpi, text(r.get(spalte.get("unit", "Unit"))),
+                   text(r.get(spalte.get("target", "Target"))), op, zw, mo, v]
 
 
 SPALTEN = ["standort_id", "kategorie", "kpi", "einheit", "ziel_text", "ziel_op", "ziel_wert", "monat", "wert"]
