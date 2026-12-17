@@ -4,6 +4,8 @@ Seiten: kapa, bestand, matrix, sim, daten. Interaktion komplett im Browser.
 """
 import json
 
+import pandas as pd
+
 from cockpit import _asset
 
 
@@ -47,10 +49,21 @@ def build_pages_payload(D: dict) -> dict:
     )
 
 
-def build_page(D: dict, page: str, height: int = 820) -> str:
+def build_page(D: dict, page: str, height: int = 820, kpi=None) -> str:
     data = build_pages_payload(D)
     data["page"] = page
-    return (TEMPLATE.replace("/*__D3__*/", _asset("d3.min.js"))
+    if page == "kpi":
+        data["kpi"] = [] if kpi is None else [[r.standort_id, r.kategorie, r.kpi, r.einheit, r.ziel_text,
+                       None if pd.isna(r.ziel_op) else r.ziel_op, None if pd.isna(r.ziel_wert) else float(r.ziel_wert), str(r.monat), float(r.wert)]
+                      for r in kpi.itertuples()]
+        if data["kpi"]:
+            data["periods"] = sorted({r[7] for r in data["kpi"]})
+            from kpi_zusammenfuehren import standort_info
+            data["korte"] = {u: standort_info(u) for u in {r[0] for r in data["kpi"]}}
+    world = _asset("countries-50m.json") if page == "kpi" else "null"
+    topo = _asset("topojson-client.min.js") if page == "kpi" else ""
+    return (TEMPLATE.replace("/*__D3__*/", _asset("d3.min.js")).replace("/*__TOPO__*/", topo)
+            .replace("__WORLD__", world)
             .replace("__DATA__", json.dumps(data, ensure_ascii=False))
             .replace("__HEIGHT__", str(height)))
 
@@ -115,6 +128,15 @@ svg text{font-family:inherit}
 .cand:hover{background:var(--bg)}.cand.sel{border-color:var(--navy);box-shadow:inset 0 0 0 1px var(--navy)}
 .cand .cc{font-size:14.5px;font-weight:700}.cand .cs{font-size:13px;font-weight:700;margin-top:2px;text-transform:uppercase;letter-spacing:.03em}
 .cand .ct{font-size:12.5px;margin-top:2px}.cand .cq{font-size:11.5px;color:var(--grey);margin-top:4px}
+.kt{border-collapse:separate;border-spacing:3px;width:100%;font-size:12px;table-layout:fixed}
+.kt th{font-size:11px;color:var(--grey);font-weight:600;text-align:center;padding:2px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;position:sticky;top:0;background:#fff;z-index:1}
+.kt th.kh,.kt td.kh{text-align:left}.kt td.kh b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.kt td.kh span{font-size:11px;color:var(--grey)}
+.kt th.kz,.kt td.kz{text-align:center;color:var(--grey);white-space:nowrap}
+.kt tr.kc td{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--grey);font-weight:600;padding:10px 0 2px}
+.kcell{border-radius:6px;padding:7px 2px;text-align:center;font-weight:700;cursor:pointer;font-variant-numeric:tabular-nums;transition:transform .15s;white-space:nowrap}
+.kcell:hover{transform:scale(1.05)}.kcell.sel{box-shadow:0 0 0 2.5px var(--navy)}
+.kcell i{font-style:normal;font-size:8px;margin-left:3px;opacity:.75}
+.kcell.na{background:#fff;border:1px dashed var(--lgrey);color:var(--grey);font-weight:400;font-size:11px;cursor:default}
 .ctl{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
 .ctl label{font-size:11.5px;color:var(--grey);text-transform:uppercase;letter-spacing:.04em}
 .ctl .opts{display:flex;flex-wrap:wrap;gap:6px}
@@ -136,7 +158,9 @@ input[type=range]{width:100%;accent-color:#000055}
  <div id="tip"></div>
 </div>
 <script>/*__D3__*/</script>
+<script>/*__TOPO__*/</script>
 <script>
+const WORLD = __WORLD__;
 const D = __DATA__;
 const C = {navy:"#000055",mid:"#6688BB",light:"#BBCCEE",pale:"#E4E4F6",grey:"#999999",lgrey:"#D2D2D2",xgrey:"#EBEBEB",amber:"#E8A33D",red:"#C8102E"};
 const de=(x,d=0)=>x.toLocaleString("de-DE",{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -153,7 +177,7 @@ const tip=d3.select("#tip");
 function showTip(e,h){const r=$("app").getBoundingClientRect();tip.html(h).style("opacity",1);let x=e.clientX-r.left+14;const tw=tip.node().offsetWidth;
  if(x+tw>r.width-10)x=e.clientX-r.left-tw-14;tip.style("left",x+"px").style("top",(e.clientY-r.top+14)+"px");}
 const hideTip=()=>tip.style("opacity",0);
-function qlab(p){const [y,m]=p.split("-");return "Q"+Math.ceil(+m/3)+" "+y;}
+function qlab(p){const [y,m]=p.split("-");return D.page==="kpi"?new Date(+y,+m-1,1).toLocaleDateString("de-DE",{month:"short",year:"2-digit"}):"Q"+Math.ceil(+m/3)+" "+y;}
 function prevP(){const i=D.periods.indexOf(S.period);return i>0?D.periods[i-1]:null;}
 function title(t,k){$("title").innerHTML=`<b>${t}</b> | ${k}`;}
 function kpi(l,v,d="",cls=""){return `<div class="kpi ${cls}"><div class="l">${l}</div><div class="v">${v}</div><div class="d">${d}</div></div>`;}
@@ -462,8 +486,122 @@ function pageDaten(){
   detail();
 }
 
+// =====================================================================  KENNZAHLEN
+function kpiMap(el,units,k,val,status,SC,fv){
+  const [w,h]=size(el), O=D.korte||{};
+  const pts=units.filter(u=>O[u]&&O[u][3]!=null).map(u=>({u,info:O[u],v:val(u,k.k)}));
+  const svg=d3.select(el).append("svg").attr("width",w).attr("height",h);
+  if(!pts.length){svg.append("text").attr("x",20).attr("y",30).attr("fill",C.grey).text("Keine Standortkoordinaten hinterlegt.");return;}
+  const proj=d3.geoNaturalEarth1().fitExtent([[60,50],[w-60,h-60]],{type:"MultiPoint",coordinates:pts.map(p=>[p.info[4],p.info[3]])});
+  if(WORLD){ const land=topojson.feature(WORLD,WORLD.objects.countries);
+    svg.append("g").selectAll("path").data(land.features.filter(f=>f.id!=="010")).join("path").attr("d",d3.geoPath(proj)).attr("fill","#E9ECF4").attr("stroke","#fff").attr("stroke-width",.6); }
+  pts.forEach(p=>{const q=proj([p.info[4],p.info[3]]);p.x0=q[0];p.y0=q[1];p.x=q[0];p.y=q[1];});
+  // nahe Standorte auseinanderziehen, Hinweislinie zeigt den echten Ort
+  for(let it=0;it<120;it++) for(let i=0;i<pts.length;i++) for(let j=i+1;j<pts.length;j++){
+    const a=pts[i],b=pts[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||.01,min=74;
+    if(d<min){const m=(min-d)/2,ux=dx/d||1,uy=dy/d; a.x-=ux*m;a.y-=uy*m;b.x+=ux*m;b.y+=uy*m;} }
+  const g=svg.append("g");
+  pts.forEach(p=>{ if(Math.hypot(p.x-p.x0,p.y-p.y0)>3){ g.append("line").attr("x1",p.x0).attr("y1",p.y0).attr("x2",p.x).attr("y2",p.y).attr("stroke",C.grey).attr("stroke-dasharray","3 2"); }
+    g.append("circle").attr("cx",p.x0).attr("cy",p.y0).attr("r",3).attr("fill",C.navy); });
+  const nodes=g.selectAll(".kn").data(pts).join("g").attr("class","kn").style("cursor","pointer").attr("transform",p=>`translate(${p.x},${p.y})`);
+  nodes.append("circle").attr("r",26).attr("fill",p=>SC[status(k,p.v)]||C.lgrey).attr("stroke",p=>S.ksel.u===p.u?C.navy:"#fff").attr("stroke-width",p=>S.ksel.u===p.u?3:2);
+  nodes.append("text").attr("text-anchor","middle").attr("y",-2).style("font-size",p=>p.u.length>4?"9.5px":"11.5px").style("font-weight",700).attr("fill",p=>status(k,p.v)==="knapp"?C.navy:"#fff").text(p=>p.u.replace(/-Chev\.?$/i,"-Ch."));
+  nodes.append("text").attr("text-anchor","middle").attr("y",11).style("font-size","10.5px").attr("fill",p=>status(k,p.v)==="knapp"?C.navy:"#fff").text(p=>p.v==null?"":fv(p.v));
+  nodes.append("text").attr("text-anchor","middle").attr("y",42).style("font-size","11px").attr("fill",C.navy).style("paint-order","stroke").style("stroke","#fff").style("stroke-width","3px").text(p=>p.info[1]);
+  nodes.on("mousemove",(e,p)=>showTip(e,`<b>${p.u} | ${p.info[0]}</b><br>${p.info[1]}<br>${k.k}: ${p.v==null?"keine Daten":fv(p.v)+" "+k.u}`)).on("mouseleave",hideTip)
+       .on("click",(e,p)=>{S.ksel={k:k.k,u:p.u};render();});
+  const ohne=units.filter(u=>!O[u]||O[u][3]==null);
+  if(ohne.length) svg.append("text").attr("x",14).attr("y",h-12).style("font-size","11px").attr("fill",C.grey).text("Ohne Standort auf der Karte: "+ohne.join(", "));
+}
+
+const TOL=.05;   // Toleranz für "knapp verfehlt": 5 % relativ zum Zielwert
+function pageKpi(){
+  const R=D.kpi||[], per=S.period;
+  if(!R.length){ title("Kennzahlen","Keine Kennzahlendatei geladen"); $("body").innerHTML=`<div class="card"><div class="msg">kpi_input.xlsx fehlt. Standortdateien in kpi_rohdaten ablegen und kpi_zusammenfuehren.py ausführen.</div></div>`; return; }
+  // Zeilen: [einheit, kategorie, kpi, einheit_mass, ziel_text, op, ziel, monat, wert]
+  const units=[...new Set(R.map(r=>r[0]))].sort(), cats=[...new Set(R.map(r=>r[1]))];
+  S.kcats=S.kcats||new Set(cats);
+  const kpis=[...new Map(R.filter(r=>S.kcats.has(r[1])).map(r=>[r[2],{k:r[2],cat:r[1],u:r[3],t:r[4],op:r[5],z:r[6]}])).values()]
+     .sort((a,b)=>cats.indexOf(a.cat)-cats.indexOf(b.cat));
+  const fv=v=>Math.abs(v)>=1e6?de(v/1e6,1)+" Mio.":Math.abs(v)>=1e4?de(v/1e3,0)+" T":de(v,Number.isInteger(v)?0:1);
+  const val=(u,k,m=per)=>{const r=R.find(x=>x[0]===u&&x[2]===k&&x[7]===m);return r?r[8]:null;};
+  const meets=(op,z,v)=>op==="<"?v<z:op==="<="?v<=z:op===">"?v>z:op===">="?v>=z:v===z;
+  const better=(op,a,b)=>op&&op[0]==="<"?a<b:a>b;
+  function status(k,v){ if(v==null||k.z==null) return null; if(meets(k.op,k.z,v)) return "ok";
+    const tol=Math.abs(k.z)*TOL; return Math.abs(v-k.z)<=tol?"knapp":"verfehlt"; }
+  const SC={ok:C.mid,knapp:C.amber,verfehlt:C.red};
+  const SL={ok:"im Ziel",knapp:"knapp verfehlt",verfehlt:"verfehlt"};
+  const cells=[]; kpis.forEach(k=>units.forEach(u=>{const v=val(u,k.k);cells.push({k,u,v,s:status(k,v)});}));
+  const have=cells.filter(c=>c.s), nOk=have.filter(c=>c.s==="ok").length, nKn=have.filter(c=>c.s==="knapp").length, nVf=have.filter(c=>c.s==="verfehlt").length;
+  const worst=d3.rollups(have.filter(c=>c.s==="verfehlt"),v=>v.length,c=>c.k.k).sort((a,b)=>b[1]-a[1])[0];
+  title("Kennzahlen",`${nOk} von ${have.length} Werten im Ziel${worst?`, größter Handlungsbedarf bei ${worst[0]} (${worst[1]} Einheiten verfehlt)`:""}`);
+  chips(cats.map(c=>({id:c,label:c})),c=>S.kcats.has(c.id),c=>{ if(S.kcats.has(c.id)&&S.kcats.size>1) S.kcats.delete(c.id); else S.kcats.add(c.id); render(); });
+  S.kview=S.kview||"matrix";
+  const seg=document.createElement("div"); seg.style.cssText="display:flex;border:1px solid #DADDE8;border-radius:999px;overflow:hidden;margin-left:8px";
+  [["matrix","Matrix"],["karte","Karte"]].forEach(([id,l])=>{const d=document.createElement("div");d.textContent=l;
+    d.style.cssText=`font-size:12.5px;padding:5px 12px;cursor:pointer;${S.kview===id?"background:#000055;color:#fff":"background:#fff;color:#999"}`;
+    d.onclick=()=>{S.kview=id;render();}; seg.appendChild(d);});
+  $("filters").appendChild(seg);
+  if(!S.ksel||!cells.find(c=>c.k.k===S.ksel.k&&c.u===S.ksel.u)) S.ksel={k:(cells.find(c=>c.s==="verfehlt")||cells[0]).k.k,u:(cells.find(c=>c.s==="verfehlt")||cells[0]).u};
+  const B=$("body"); B.style.gridTemplateColumns="2.1fr 1fr"; B.style.gridTemplateRows="auto 1fr";
+  const [yy,mm]=per.split("-"); const mlab=new Date(+yy,+mm-1,1).toLocaleDateString("de-DE",{month:"long",year:"numeric"});
+  B.innerHTML=`<div class="kpis" style="grid-column:1/3;grid-template-columns:repeat(4,1fr)">
+    ${kpi("Im Ziel",nOk,pct(nOk/Math.max(have.length,1))+" aller Werte")}
+    ${kpi("Knapp verfehlt",nKn,"bis 5 % neben dem Ziel",nKn?"warn":"")}
+    ${kpi("Verfehlt",nVf,"mehr als 5 % neben dem Ziel",nVf?"alert":"")}
+    ${kpi("Datenstand",mlab,units.length+" Einheiten | "+kpis.length+" Kennzahlen")}</div>
+   <div class="card"><h3>${S.kview==="karte"?`Standorte | <select id="kpick" style="font:inherit;font-size:12.5px;text-transform:none;letter-spacing:0;color:#000055;border:1px solid #DADDE8;border-radius:6px;padding:3px 6px">${kpis.map(x=>`<option ${x.k===S.ksel.k?"selected":""}>${x.k}</option>`).join("")}</select>`:"Aktuelle Werte je Einheit"}<span class="r legend"><span><b style="background:${C.mid}"></b>im Ziel</span><span><b style="background:${C.amber}"></b>knapp</span><span><b style="background:${C.red}"></b>verfehlt</span></span></h3>${S.kview==="karte"?`<div id="kmap" style="flex:1;min-height:0"></div>`:`<div class="scroll" id="kmx" style="overflow:auto"></div>`}</div>
+   <div class="card" id="kdet"></div>`;
+  // Matrix als Tabelle
+  let h=`<table class="kt"><colgroup><col style="width:128px"><col style="width:42px">${units.map(()=>"<col>").join("")}</colgroup><tr><th class="kh">Kennzahl</th><th class="kz">Ziel</th>${units.map(u=>`<th title="${u}">${u}</th>`).join("")}</tr>`;
+  let lastCat=null;
+  kpis.forEach(k=>{ if(k.cat!==lastCat){ h+=`<tr class="kc"><td colspan="${units.length+2}">${k.cat}</td></tr>`; lastCat=k.cat; }
+    h+=`<tr><td class="kh"><b>${k.k}</b><span>${k.u}</span></td><td class="kz">${k.t}</td>`;
+    units.forEach(u=>{const c=cells.find(x=>x.k.k===k.k&&x.u===u), sel=S.ksel.k===k.k&&S.ksel.u===u;
+      if(c.v==null){ h+=`<td><div class="kcell na">keine Daten</div></td>`; return; }
+      const i=D.periods.indexOf(per), pv=i>0?val(u,k.k,D.periods[i-1]):null;
+      const tr=pv==null||pv===c.v?"":better(k.op,c.v,pv)?`<i title="besser als Vormonat">&#9650;</i>`:`<i title="schlechter als Vormonat">&#9660;</i>`;
+      const col=SC[c.s]||C.lgrey;
+      h+=`<td><div class="kcell ${sel?"sel":""}" data-k="${k.k}" data-u="${u}" style="background:${col};color:${c.s==="knapp"?C.navy:"#fff"}">${fv(c.v)}${tr}</div></td>`;});
+    h+=`</tr>`;});
+  if(S.kview==="matrix"){ $("kmx").innerHTML=h+`</table>`;
+    $("kmx").querySelectorAll(".kcell[data-k]").forEach(e=>e.onclick=()=>{S.ksel={k:e.dataset.k,u:e.dataset.u};render();}); }
+  // Detail
+  const k=kpis.find(x=>x.k===S.ksel.k)||kpis[0], u=S.ksel.u, v=val(u,k.k), s=status(k,v);
+  const ser=D.periods.map(p=>({p,v:val(u,k.k,p)})).filter(d=>d.v!=null), avg=d3.mean(ser,d=>d.v);
+  const okM=ser.filter(d=>meets(k.op,k.z,d.v)).length;
+  $("kdet").innerHTML=`<h3>${k.cat} | ${u}</h3><div style="font-size:21px;font-weight:700">${k.k}</div><div style="font-size:12.5px;color:${C.grey};margin-bottom:10px">${k.u} | Ziel ${k.t}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
+      <div class="kpi" style="padding:8px 11px;border-top-color:${SC[s]||C.navy}"><div class="l">Aktuell</div><div class="v" style="font-size:22px">${v==null?"":fv(v)}</div><div class="d">${SL[s]||""}</div></div>
+      <div class="kpi" style="padding:8px 11px"><div class="l">Ø Zeitraum</div><div class="v" style="font-size:22px">${avg==null?"":fv(avg)}</div><div class="d">${ser.length} Monate</div></div>
+      <div class="kpi" style="padding:8px 11px"><div class="l">Monate im Ziel</div><div class="v" style="font-size:22px">${okM} / ${ser.length}</div></div></div>
+    <h3 style="margin-top:14px">Verlauf</h3><div id="kline" style="height:170px"></div>
+    <h3 style="margin-top:10px">Vergleich der Einheiten im ${mlab.split(" ")[0]}</h3><div class="scroll" id="krank"></div>`;
+  const el=$("kline"),[w,hh]=size(el),m={l:40,r:16,t:10,b:22};
+  const sv=d3.select(el).append("svg").attr("width",w).attr("height",hh);
+  const x=d3.scalePoint().domain(D.periods).range([m.l,w-m.r]);
+  const ext=d3.extent(ser.map(d=>d.v).concat([k.z]));const pad=(ext[1]-ext[0])*.15||1;
+  const y=d3.scaleLinear().domain([Math.max(0,ext[0]-pad),ext[1]+pad]).range([hh-m.b,m.t]);
+  sv.append("g").attr("class","ax").attr("transform",`translate(0,${hh-m.b})`).call(d3.axisBottom(x).tickFormat(p=>new Date(+p.slice(0,4),+p.slice(5)-1,1).toLocaleDateString("de-DE",{month:"short"})).tickSize(0).tickPadding(7));
+  sv.append("g").attr("class","ax").attr("transform",`translate(${m.l},0)`).call(d3.axisLeft(y).ticks(4).tickSize(-(w-m.l-m.r)));
+  const bad=k.op&&k.op[0]==="<"?[y(k.z),m.t]:[hh-m.b,y(k.z)];
+  sv.append("rect").attr("x",m.l).attr("width",w-m.l-m.r).attr("y",Math.min(...bad)).attr("height",Math.abs(bad[0]-bad[1])).attr("fill","#FCEEF0").attr("opacity",.8);
+  sv.append("line").attr("x1",m.l).attr("x2",w-m.r).attr("y1",y(k.z)).attr("y2",y(k.z)).attr("stroke",C.red).attr("stroke-dasharray","4 3");
+  sv.append("text").attr("x",w-m.r).attr("y",y(k.z)-4).attr("text-anchor","end").style("font-size","10.5px").attr("fill",C.red).text("Ziel "+k.t);
+  sv.append("path").datum(ser).attr("fill","none").attr("stroke",C.navy).attr("stroke-width",2.4).attr("d",d3.line().x(d=>x(d.p)).y(d=>y(d.v)));
+  sv.selectAll("circle").data(ser).join("circle").attr("cx",d=>x(d.p)).attr("cy",d=>y(d.v)).attr("r",d=>d.p===per?6:3.5)
+    .attr("fill",d=>SC[status(k,d.v)]).attr("stroke","#fff").attr("stroke-width",1.5)
+    .on("mousemove",(e,d)=>showTip(e,`${d.p}: <b>${fv(d.v)}</b> ${k.u}`)).on("mouseleave",hideTip);
+  const rk=units.map(uu=>({u:uu,v:val(uu,k.k)})).filter(d=>d.v!=null).sort((a,b)=>better(k.op,a.v,b.v)?-1:1);
+  const mx=d3.max(rk,d=>Math.abs(d.v))||1;
+  $("krank").innerHTML=rk.map(d=>{const st=status(k,d.v);return `<div class="row click ${d.u===u?"sel":""}" data-u="${d.u}"><span class="sdot" style="background:${SC[st]}"></span><span class="n">${d.u}</span><span class="bar"><i style="width:${Math.abs(d.v)/mx*100}%;background:${SC[st]}"></i></span><span class="v" style="width:64px">${fv(d.v)}</span></div>`;}).join("");
+  $("krank").querySelectorAll(".row").forEach(r=>r.onclick=()=>{S.ksel={k:k.k,u:r.dataset.u};render();});
+  if(S.kview==="karte") kpiMap($("kmap"),units,k,val,status,SC,fv);
+  const kp=$("kpick"); if(kp) kp.onchange=()=>{S.ksel={k:kp.value,u:S.ksel.u};render();};
+}
+
 // =====================================================================  Steuerung
 function pageChips(){ if(D.page==="kapa") plantChips(); }
-function render(){ hideTip(); ({kapa:pageKapa,bestand:pageBestand,matrix:pageMatrix,sim:pageSim,daten:pageDaten})[D.page](); }
+function render(){ hideTip(); ({kapa:pageKapa,bestand:pageBestand,matrix:pageMatrix,sim:pageSim,daten:pageDaten,kpi:pageKpi})[D.page](); }
 pageChips(); ticks(D.page!=="daten"); render();
 </script></body></html>"""
